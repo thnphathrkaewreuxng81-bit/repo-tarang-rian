@@ -1,0 +1,894 @@
+import * as db from './db.js';
+
+const DAYS = ['', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์'];
+const COLORS = ['#2563eb', '#7c3aed', '#db2777', '#dc2626', '#d97706', '#16a34a', '#0891b2', '#475569'];
+
+const state = {
+  page: 'home',
+  subjects: [],
+  tasks: [],
+  schedule: [],
+  settings: { ...db.DEFAULT_SETTINGS },
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth(),
+  selectedDate: isoDate(new Date()),
+  searchQuery: '',
+  filterStatus: 'all',
+  filterSubject: 'all',
+  editingTaskId: null,
+  editingSubjectId: null,
+  editingSlotId: null
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+function isoDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseDate(s) {
+  if (!s) return null;
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function formatThaiDate(s) {
+  const d = parseDate(s);
+  if (!d) return '—';
+  return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function daysUntil(due) {
+  const d = parseDate(due);
+  if (!d) return null;
+  const today = parseDate(isoDate(new Date()));
+  return Math.round((d - today) / 86400000);
+}
+
+function subjectById(id) {
+  return state.subjects.find((s) => s.id === id) || null;
+}
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function applyTheme() {
+  const t = state.settings.theme || 'system';
+  let mode = t;
+  if (t === 'system') {
+    mode = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', mode);
+}
+
+async function loadAll() {
+  const [subjects, tasks, schedule, settings] = await Promise.all([
+    db.listSubjects(),
+    db.listTasks(),
+    db.listSchedule(),
+    db.getSettings()
+  ]);
+  state.subjects = subjects;
+  state.tasks = tasks;
+  state.schedule = schedule;
+  state.settings = settings;
+  applyTheme();
+  render();
+  maybeNotifyDue();
+}
+
+function navigate(page) {
+  state.page = page;
+  $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.page === page));
+  $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${page}`));
+  renderPage();
+}
+
+function render() {
+  renderPage();
+}
+
+function renderPage() {
+  const map = {
+    home: renderHome,
+    subjects: renderSubjects,
+    schedule: renderSchedule,
+    search: renderSearch,
+    settings: renderSettings
+  };
+  (map[state.page] || renderHome)();
+}
+
+/* ---------- Home ---------- */
+function renderHome() {
+  const pending = state.tasks.filter((t) => t.status === 'pending');
+  const done = state.tasks.filter((t) => t.status === 'done');
+  const soon = pending
+    .filter((t) => t.dueDate)
+    .filter((t) => {
+      const d = daysUntil(t.dueDate);
+      return d !== null && d <= 3;
+    })
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  $('#home-date').textContent = new Date().toLocaleDateString('th-TH', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  });
+
+  $('#stat-pending').textContent = pending.length;
+  $('#stat-soon').textContent = soon.length;
+  $('#stat-done').textContent = done.length;
+
+  renderCalendar();
+  renderTaskList($('#home-day-tasks'), tasksOnDate(state.selectedDate));
+  renderTaskList($('#home-soon-list'), soon.slice(0, 8));
+}
+
+function tasksOnDate(dateStr) {
+  return state.tasks.filter((t) => t.dueDate === dateStr);
+}
+
+function renderCalendar() {
+  const y = state.calYear;
+  const m = state.calMonth;
+  const first = new Date(y, m, 1);
+  const startDow = (first.getDay() + 6) % 7; // Mon=0
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  const title = first.toLocaleDateString('th-TH', { month: 'long', year: 'numeric' });
+  $('#cal-title').textContent = title;
+
+  const dueSet = new Set(state.tasks.filter((t) => t.status === 'pending' && t.dueDate).map((t) => t.dueDate));
+  const today = isoDate(new Date());
+  const grid = $('#cal-grid');
+  grid.innerHTML = '';
+
+  ['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].forEach((d) => {
+    const el = document.createElement('div');
+    el.className = 'cal-dow';
+    el.textContent = d;
+    grid.appendChild(el);
+  });
+
+  for (let i = 0; i < startDow; i++) {
+    const el = document.createElement('div');
+    el.className = 'cal-day empty';
+    grid.appendChild(el);
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'cal-day';
+    el.textContent = day;
+    if (dateStr === today) el.classList.add('today');
+    if (dateStr === state.selectedDate) el.classList.add('selected');
+    if (dueSet.has(dateStr)) el.classList.add('has-task');
+    el.addEventListener('click', () => {
+      state.selectedDate = dateStr;
+      renderHome();
+    });
+    grid.appendChild(el);
+  }
+}
+
+function renderTaskList(container, tasks) {
+  if (!tasks.length) {
+    container.innerHTML = `<div class="empty-state"><p>ไม่มีงานในรายการนี้</p></div>`;
+    return;
+  }
+  container.innerHTML = tasks
+    .map((t) => {
+      const sub = subjectById(t.subjectId);
+      const d = daysUntil(t.dueDate);
+      let badge = '';
+      if (t.status === 'done') badge = `<span class="badge done">เสร็จแล้ว</span>`;
+      else if (d !== null && d < 0) badge = `<span class="badge overdue">เลยกำหนด</span>`;
+      else if (d !== null && d === 0) badge = `<span class="badge warn">วันนี้</span>`;
+      else if (d !== null && d <= 3) badge = `<span class="badge warn">อีก ${d} วัน</span>`;
+
+      return `
+        <div class="list-item" data-task-id="${t.id}">
+          <button type="button" class="check ${t.status === 'done' ? 'done' : ''}" data-toggle="${t.id}" aria-label="เปลี่ยนสถานะ">
+            ${t.status === 'done' ? '✓' : ''}
+          </button>
+          <div style="flex:1;min-width:0">
+            <p class="item-title">${escapeHtml(t.title)}</p>
+            <p class="item-meta">
+              ${sub ? `<span style="color:${sub.color}">●</span> ${escapeHtml(sub.name)} · ` : ''}
+              ส่ง ${formatThaiDate(t.dueDate)}
+            </p>
+          </div>
+          ${badge}
+        </div>`;
+    })
+    .join('');
+
+  container.querySelectorAll('[data-toggle]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.toggle;
+      const task = state.tasks.find((t) => t.id === id);
+      if (!task) return;
+      await db.setTaskStatus(id, task.status === 'done' ? 'pending' : 'done');
+      await loadAll();
+      toast(task.status === 'done' ? 'เปลี่ยนเป็นยังไม่ทำ' : 'ทำเครื่องหมายเสร็จแล้ว');
+    });
+  });
+
+  container.querySelectorAll('[data-task-id]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('[data-toggle]')) return;
+      openTaskModal(row.dataset.taskId);
+    });
+  });
+}
+
+/* ---------- Subjects ---------- */
+function renderSubjects() {
+  const list = $('#subjects-list');
+  if (!state.subjects.length) {
+    list.innerHTML = `<div class="empty-state"><p>ยังไม่มีรายวิชา<br>กด + เพื่อเพิ่มวิชา</p></div>`;
+    return;
+  }
+  list.innerHTML = state.subjects
+    .map((s) => {
+      const count = state.tasks.filter((t) => t.subjectId === s.id).length;
+      const pending = state.tasks.filter((t) => t.subjectId === s.id && t.status === 'pending').length;
+      return `
+        <button type="button" class="card row-between" data-subject="${s.id}" style="width:100%;text-align:left">
+          <div class="row">
+            <span class="dot" style="background:${s.color};margin:0"></span>
+            <div>
+              <p class="item-title" style="margin:0">${escapeHtml(s.name)}</p>
+              <p class="item-meta">${count} งาน · ยังไม่เสร็จ ${pending}</p>
+            </div>
+          </div>
+          <span class="muted">›</span>
+        </button>`;
+    })
+    .join('');
+
+  list.querySelectorAll('[data-subject]').forEach((btn) => {
+    btn.addEventListener('click', () => openSubjectDetail(btn.dataset.subject));
+  });
+}
+
+function openSubjectDetail(id) {
+  const sub = subjectById(id);
+  if (!sub) return;
+  const tasks = state.tasks.filter((t) => t.subjectId === id);
+  const body = $('#modal-body');
+  $('#modal-title').textContent = sub.name;
+  body.innerHTML = `
+    <div class="row" style="margin-bottom:0.75rem;gap:0.5rem">
+      <button type="button" class="btn btn-secondary" id="btn-edit-subject">แก้ไขวิชา</button>
+      <button type="button" class="btn btn-danger" id="btn-del-subject">ลบวิชา</button>
+    </div>
+    <div class="row-between" style="margin-bottom:0.5rem">
+      <span class="card-title" style="margin:0">งานในวิชานี้</span>
+      <button type="button" class="btn btn-primary" id="btn-add-task-sub" style="min-height:36px;padding:0.35rem 0.75rem">+ งาน</button>
+    </div>
+    <div id="subject-tasks"></div>
+  `;
+  openModal();
+  renderTaskList($('#subject-tasks'), tasks);
+  $('#btn-add-task-sub').onclick = () => openTaskModal(null, { subjectId: id });
+  $('#btn-edit-subject').onclick = () => openSubjectForm(id);
+  $('#btn-del-subject').onclick = () => confirmDeleteSubject(id);
+}
+
+function openSubjectForm(id = null) {
+  state.editingSubjectId = id;
+  const existing = id ? subjectById(id) : null;
+  $('#modal-title').textContent = existing ? 'แก้ไขวิชา' : 'เพิ่มวิชา';
+  $('#modal-body').innerHTML = `
+    <div class="field">
+      <label for="sub-name">ชื่อวิชา</label>
+      <input id="sub-name" maxlength="80" value="${escapeAttr(existing?.name || '')}" placeholder="เช่น คณิตศาสตร์" />
+    </div>
+    <div class="field">
+      <label>สี</label>
+      <div class="color-row" id="color-row">
+        ${COLORS.map(
+          (c) =>
+            `<button type="button" class="color-chip ${(existing?.color || COLORS[0]) === c ? 'selected' : ''}" data-color="${c}" style="background:${c}"></button>`
+        ).join('')}
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="button" class="btn btn-secondary" id="btn-cancel">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="btn-save-sub">บันทึก</button>
+    </div>
+  `;
+  openModal();
+  let color = existing?.color || COLORS[0];
+  $$('#color-row .color-chip').forEach((chip) => {
+    chip.onclick = () => {
+      $$('#color-row .color-chip').forEach((c) => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      color = chip.dataset.color;
+    };
+  });
+  $('#btn-cancel').onclick = closeModal;
+  $('#btn-save-sub').onclick = async () => {
+    try {
+      await db.saveSubject({ id, name: $('#sub-name').value, color });
+      closeModal();
+      await loadAll();
+      toast('บันทึกวิชาแล้ว');
+    } catch (err) {
+      toast(err.message || 'บันทึกไม่สำเร็จ');
+    }
+  };
+}
+
+async function confirmDeleteSubject(id) {
+  const name = subjectById(id)?.name || '';
+  const ok = confirm(`ลบวิชา "${name}"?\n\nตกลง = เก็บงานไว้ (ไม่มีวิชา)\nถ้าต้องการลบงานด้วย ให้กดตกลงแล้วเลือกในขั้นถัดไป`);
+  if (!ok) return;
+  const delTasks = confirm('ต้องการลบงานทั้งหมดในวิชานี้ด้วยหรือไม่?\n\nตกลง = ลบงานด้วย\nยกเลิก = เก็บงานไว้');
+  await db.deleteSubject(id, { deleteTasks: delTasks });
+  closeModal();
+  await loadAll();
+  toast('ลบวิชาแล้ว');
+}
+
+/* ---------- Schedule ---------- */
+function renderSchedule() {
+  const box = $('#schedule-list');
+  if (!state.schedule.length) {
+    box.innerHTML = `<div class="empty-state"><p>ยังไม่มีตารางเรียน<br>กด + เพื่อเพิ่มคาบเรียน</p></div>`;
+    return;
+  }
+  let html = '';
+  for (let day = 1; day <= 5; day++) {
+    const slots = state.schedule.filter((s) => s.dayOfWeek === day);
+    if (!slots.length) continue;
+    html += `<div class="schedule-day"><h3>${DAYS[day]}</h3>`;
+    for (const slot of slots) {
+      const sub = subjectById(slot.subjectId);
+      html += `
+        <button type="button" class="slot" data-slot="${slot.id}" style="width:100%;text-align:left">
+          <time>${escapeHtml(slot.startTime || '--:--')}<br>${escapeHtml(slot.endTime || '')}</time>
+          <div>
+            <div class="item-title" style="margin:0">${sub ? escapeHtml(sub.name) : '—'}</div>
+            <div class="item-meta">${slot.room ? escapeHtml(slot.room) : ''}${slot.note ? ' · ' + escapeHtml(slot.note) : ''}</div>
+          </div>
+          <span class="muted">›</span>
+        </button>`;
+    }
+    html += `</div>`;
+  }
+  box.innerHTML = html || `<div class="empty-state"><p>ยังไม่มีตารางเรียน</p></div>`;
+  box.querySelectorAll('[data-slot]').forEach((el) => {
+    el.onclick = () => openSlotForm(el.dataset.slot);
+  });
+}
+
+function openSlotForm(id = null) {
+  state.editingSlotId = id;
+  const existing = id ? state.schedule.find((s) => s.id === id) : null;
+  $('#modal-title').textContent = existing ? 'แก้ไขคาบเรียน' : 'เพิ่มคาบเรียน';
+  const subjectOptions = state.subjects
+    .map((s) => `<option value="${s.id}" ${existing?.subjectId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
+    .join('');
+  $('#modal-body').innerHTML = `
+    <div class="field">
+      <label>วิชา</label>
+      <select id="slot-subject">
+        <option value="">— เลือกวิชา —</option>
+        ${subjectOptions}
+      </select>
+    </div>
+    <div class="field">
+      <label>วัน</label>
+      <select id="slot-day">
+        ${[1, 2, 3, 4, 5]
+          .map((d) => `<option value="${d}" ${existing?.dayOfWeek === d ? 'selected' : ''}>${DAYS[d]}</option>`)
+          .join('')}
+      </select>
+    </div>
+    <div class="row" style="gap:0.5rem">
+      <div class="field" style="flex:1">
+        <label>เริ่ม</label>
+        <input type="time" id="slot-start" value="${escapeAttr(existing?.startTime || '08:30')}" />
+      </div>
+      <div class="field" style="flex:1">
+        <label>จบ</label>
+        <input type="time" id="slot-end" value="${escapeAttr(existing?.endTime || '09:20')}" />
+      </div>
+    </div>
+    <div class="field">
+      <label>ห้อง</label>
+      <input id="slot-room" value="${escapeAttr(existing?.room || '')}" placeholder="เช่น 301" />
+    </div>
+    <div class="field">
+      <label>หมายเหตุ</label>
+      <input id="slot-note" value="${escapeAttr(existing?.note || '')}" />
+    </div>
+    <div class="form-actions">
+      ${existing ? `<button type="button" class="btn btn-danger" id="btn-del-slot">ลบ</button>` : ''}
+      <button type="button" class="btn btn-secondary" id="btn-cancel">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="btn-save-slot">บันทึก</button>
+    </div>
+  `;
+  openModal();
+  if (!state.subjects.length) {
+    toast('เพิ่มวิชาก่อน จึงจะสร้างตารางได้');
+  }
+  $('#btn-cancel').onclick = closeModal;
+  const delBtn = $('#btn-del-slot');
+  if (delBtn) {
+    delBtn.onclick = async () => {
+      if (!confirm('ลบคาบเรียนนี้?')) return;
+      await db.deleteScheduleSlot(id);
+      closeModal();
+      await loadAll();
+      toast('ลบแล้ว');
+    };
+  }
+  $('#btn-save-slot').onclick = async () => {
+    try {
+      await db.saveScheduleSlot({
+        id,
+        subjectId: $('#slot-subject').value || null,
+        dayOfWeek: Number($('#slot-day').value),
+        startTime: $('#slot-start').value,
+        endTime: $('#slot-end').value,
+        room: $('#slot-room').value,
+        note: $('#slot-note').value
+      });
+      closeModal();
+      await loadAll();
+      toast('บันทึกตารางแล้ว');
+    } catch (err) {
+      toast(err.message || 'บันทึกไม่สำเร็จ');
+    }
+  };
+}
+
+/* ---------- Search ---------- */
+function renderSearch() {
+  const q = state.searchQuery.trim().toLowerCase();
+  let list = [...state.tasks];
+  if (state.filterStatus !== 'all') {
+    list = list.filter((t) => t.status === state.filterStatus);
+  }
+  if (state.filterSubject !== 'all') {
+    list = list.filter((t) => t.subjectId === state.filterSubject);
+  }
+  if (q) {
+    list = list.filter((t) => {
+      const sub = subjectById(t.subjectId);
+      const hay = [t.title, t.description, t.instructions, sub?.name || ''].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+  list.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+
+  const subFilter = $('#filter-subject');
+  if (subFilter && subFilter.options.length <= 1) {
+    subFilter.innerHTML =
+      `<option value="all">ทุกวิชา</option>` +
+      state.subjects.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
+    subFilter.value = state.filterSubject;
+  }
+
+  renderTaskList($('#search-results'), list);
+  $('#search-count').textContent = `${list.length} รายการ`;
+}
+
+/* ---------- Settings ---------- */
+function renderSettings() {
+  const theme = state.settings.theme || 'system';
+  $$('[data-theme-opt]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.themeOpt === theme);
+  });
+  const sw = $('#sw-notify');
+  if (sw) sw.classList.toggle('on', !!state.settings.notificationsEnabled);
+  $('#notify-days').value = String(state.settings.notifyDaysBefore ?? 1);
+}
+
+/* ---------- Task modal ---------- */
+async function openTaskModal(id = null, presets = {}) {
+  state.editingTaskId = id;
+  const existing = id ? await db.getTask(id) : null;
+  const attachments = id ? await db.listAttachments(id) : [];
+  $('#modal-title').textContent = existing ? 'รายละเอียดงาน' : 'เพิ่มงาน';
+  const subjectOptions = state.subjects
+    .map(
+      (s) =>
+        `<option value="${s.id}" ${(existing?.subjectId || presets.subjectId) === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
+    )
+    .join('');
+  const today = isoDate(new Date());
+  $('#modal-body').innerHTML = `
+    <div class="field">
+      <label>ชื่องาน</label>
+      <input id="task-title" value="${escapeAttr(existing?.title || '')}" placeholder="เช่น แบบฝึกหัดบทที่ 3" />
+    </div>
+    <div class="field">
+      <label>รายวิชา</label>
+      <select id="task-subject">
+        <option value="">— ไม่ระบุ —</option>
+        ${subjectOptions}
+      </select>
+    </div>
+    <div class="row" style="gap:0.5rem">
+      <div class="field" style="flex:1">
+        <label>วันที่ได้รับ</label>
+        <input type="date" id="task-assigned" value="${escapeAttr(existing?.assignedDate || today)}" />
+      </div>
+      <div class="field" style="flex:1">
+        <label>กำหนดส่ง</label>
+        <input type="date" id="task-due" value="${escapeAttr(existing?.dueDate || state.selectedDate || today)}" />
+      </div>
+    </div>
+    <div class="field">
+      <label>รายละเอียด</label>
+      <textarea id="task-desc" placeholder="รายละเอียดงาน">${escapeHtml(existing?.description || '')}</textarea>
+    </div>
+    <div class="field">
+      <label>คำสั่งจากครู / วิธีทำ</label>
+      <textarea id="task-inst">${escapeHtml(existing?.instructions || '')}</textarea>
+    </div>
+    <div class="field">
+      <label>สถานะ</label>
+      <select id="task-status">
+        <option value="pending" ${existing?.status !== 'done' ? 'selected' : ''}>ยังไม่ทำ</option>
+        <option value="done" ${existing?.status === 'done' ? 'selected' : ''}>ทำแล้ว</option>
+      </select>
+    </div>
+    ${
+      existing
+        ? `<div class="field">
+      <label>ไฟล์แนบ</label>
+      <div class="att-list" id="att-list">${renderAttachmentsHtml(attachments)}</div>
+      <div class="row" style="margin-top:0.5rem;gap:0.4rem;flex-wrap:wrap">
+        <label class="btn btn-secondary" style="min-height:36px;padding:0.35rem 0.7rem">
+          แนบไฟล์
+          <input type="file" id="att-file" accept="image/*,application/pdf" hidden />
+        </label>
+        <button type="button" class="btn btn-secondary" id="btn-att-link" style="min-height:36px;padding:0.35rem 0.7rem">แนบลิงก์</button>
+      </div>
+    </div>`
+        : `<p class="muted" style="font-size:0.8rem">บันทึกงานก่อน แล้วจึงแนบไฟล์ได้</p>`
+    }
+    <div class="form-actions">
+      ${existing ? `<button type="button" class="btn btn-danger" id="btn-del-task">ลบ</button>` : ''}
+      <button type="button" class="btn btn-secondary" id="btn-cancel">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="btn-save-task">บันทึก</button>
+    </div>
+  `;
+  openModal();
+  wireAttachmentUi(id);
+  $('#btn-cancel').onclick = closeModal;
+  const del = $('#btn-del-task');
+  if (del) {
+    del.onclick = async () => {
+      if (!confirm('ลบงานนี้และไฟล์แนบทั้งหมด?')) return;
+      await db.deleteTask(id);
+      closeModal();
+      await loadAll();
+      toast('ลบงานแล้ว');
+    };
+  }
+  $('#btn-save-task').onclick = async () => {
+    try {
+      const saved = await db.saveTask({
+        id,
+        title: $('#task-title').value,
+        subjectId: $('#task-subject').value || null,
+        assignedDate: $('#task-assigned').value,
+        dueDate: $('#task-due').value,
+        description: $('#task-desc').value,
+        instructions: $('#task-inst').value,
+        status: $('#task-status').value
+      });
+      closeModal();
+      await loadAll();
+      toast('บันทึกงานแล้ว');
+      if (!id) openTaskModal(saved.id);
+    } catch (err) {
+      toast(err.message || 'บันทึกไม่สำเร็จ');
+    }
+  };
+}
+
+function renderAttachmentsHtml(attachments) {
+  if (!attachments.length) return `<p class="muted" style="margin:0;font-size:0.85rem">ยังไม่มีไฟล์แนบ</p>`;
+  return attachments
+    .map((a) => {
+      const label = escapeHtml(a.fileName || a.url || 'ไฟล์');
+      return `
+        <div class="att-item">
+          <a href="#" data-open-att="${a.id}">${label}</a>
+          <button type="button" class="muted" data-del-att="${a.id}" aria-label="ลบ">✕</button>
+        </div>`;
+    })
+    .join('');
+}
+
+function wireAttachmentUi(taskId) {
+  if (!taskId) return;
+  const fileInput = $('#att-file');
+  if (fileInput) {
+    fileInput.onchange = async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      if (file.size > 8 * 1024 * 1024) {
+        toast('ไฟล์ใหญ่เกิน 8 MB');
+        return;
+      }
+      await db.saveAttachment({
+        taskId,
+        fileName: file.name,
+        fileType: file.type,
+        blob: file
+      });
+      toast('แนบไฟล์แล้ว');
+      openTaskModal(taskId);
+    };
+  }
+  const linkBtn = $('#btn-att-link');
+  if (linkBtn) {
+    linkBtn.onclick = async () => {
+      const url = prompt('วางลิงก์เว็บไซต์');
+      if (!url) return;
+      try {
+        const u = new URL(url);
+        await db.saveAttachment({
+          taskId,
+          fileName: u.hostname,
+          fileType: 'text/uri-list',
+          url: u.href
+        });
+        toast('แนบลิงก์แล้ว');
+        openTaskModal(taskId);
+      } catch {
+        toast('ลิงก์ไม่ถูกต้อง');
+      }
+    };
+  }
+  $$('[data-open-att]').forEach((a) => {
+    a.onclick = async (e) => {
+      e.preventDefault();
+      const att = await db.getAttachment(a.dataset.openAtt);
+      if (!att) return;
+      if (att.url) {
+        window.open(att.url, '_blank', 'noopener');
+        return;
+      }
+      if (att.blob) {
+        const obj = URL.createObjectURL(att.blob);
+        window.open(obj, '_blank');
+        setTimeout(() => URL.revokeObjectURL(obj), 60000);
+      }
+    };
+  });
+  $$('[data-del-att]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('ลบไฟล์แนบนี้?')) return;
+      await db.deleteAttachment(btn.dataset.delAtt);
+      openTaskModal(taskId);
+    };
+  });
+}
+
+/* ---------- Modal helpers ---------- */
+function openModal() {
+  $('#modal-backdrop').classList.add('open');
+}
+
+function closeModal() {
+  $('#modal-backdrop').classList.remove('open');
+  $('#modal-body').innerHTML = '';
+}
+
+/* ---------- Notifications (best-effort) ---------- */
+async function maybeNotifyDue() {
+  if (!state.settings.notificationsEnabled) return;
+  if (!('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  const days = Number(state.settings.notifyDaysBefore ?? 1);
+  const due = state.tasks.filter((t) => {
+    if (t.status !== 'pending' || !t.dueDate) return false;
+    const d = daysUntil(t.dueDate);
+    return d !== null && d >= 0 && d <= days;
+  });
+  if (!due.length) return;
+  const key = `notified-${isoDate(new Date())}`;
+  if (sessionStorage.getItem(key)) return;
+  try {
+    new Notification('ตารางเรียน', {
+      body: `มีงานใกล้ครบกำหนด ${due.length} ชิ้น`,
+      icon: 'icons/icon-192.svg'
+    });
+    sessionStorage.setItem(key, '1');
+  } catch {
+    /* ignore */
+  }
+}
+
+async function enableNotifications() {
+  if (!('Notification' in window)) {
+    toast('เบราว์เซอร์นี้ไม่รองรับการแจ้งเตือน');
+    return false;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    toast('ไม่ได้รับอนุญาตแจ้งเตือน');
+    return false;
+  }
+  return true;
+}
+
+/* ---------- Backup ---------- */
+async function exportBackup() {
+  const data = await db.exportData();
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `tarang-rian-backup-${isoDate(new Date())}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('ส่งออกข้อมูลแล้ว');
+}
+
+async function importBackup(file, mode) {
+  const text = await file.text();
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error('อ่านไฟล์ JSON ไม่ได้');
+  }
+  await db.importData(payload, { mode });
+  await loadAll();
+  toast(mode === 'replace' ? 'กู้คืนแบบแทนที่แล้ว' : 'นำเข้าและรวมข้อมูลแล้ว');
+}
+
+/* ---------- Utils ---------- */
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeAttr(str) {
+  return escapeHtml(str).replace(/'/g, '&#39;');
+}
+
+/* ---------- Events ---------- */
+function bindEvents() {
+  $$('.nav-item').forEach((item) => {
+    item.addEventListener('click', () => navigate(item.dataset.page));
+  });
+
+  $('#cal-prev').onclick = () => {
+    state.calMonth -= 1;
+    if (state.calMonth < 0) {
+      state.calMonth = 11;
+      state.calYear -= 1;
+    }
+    renderHome();
+  };
+  $('#cal-next').onclick = () => {
+    state.calMonth += 1;
+    if (state.calMonth > 11) {
+      state.calMonth = 0;
+      state.calYear += 1;
+    }
+    renderHome();
+  };
+
+  $('#fab').onclick = () => {
+    if (state.page === 'subjects') openSubjectForm();
+    else if (state.page === 'schedule') openSlotForm();
+    else openTaskModal();
+  };
+
+  $('#modal-close').onclick = closeModal;
+  $('#modal-backdrop').addEventListener('click', (e) => {
+    if (e.target === $('#modal-backdrop')) closeModal();
+  });
+
+  $('#search-input').addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    renderSearch();
+  });
+
+  $$('[data-status-filter]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.filterStatus = chip.dataset.statusFilter;
+      $$('[data-status-filter]').forEach((c) => c.classList.toggle('active', c === chip));
+      renderSearch();
+    });
+  });
+
+  $('#filter-subject').addEventListener('change', (e) => {
+    state.filterSubject = e.target.value;
+    renderSearch();
+  });
+
+  $$('[data-theme-opt]').forEach((chip) => {
+    chip.addEventListener('click', async () => {
+      await db.saveSettings({ theme: chip.dataset.themeOpt });
+      state.settings.theme = chip.dataset.themeOpt;
+      applyTheme();
+      renderSettings();
+      toast('เปลี่ยนธีมแล้ว');
+    });
+  });
+
+  $('#sw-notify').onclick = async () => {
+    const next = !state.settings.notificationsEnabled;
+    if (next) {
+      const ok = await enableNotifications();
+      if (!ok) return;
+    }
+    await db.saveSettings({ notificationsEnabled: next });
+    state.settings.notificationsEnabled = next;
+    renderSettings();
+    toast(next ? 'เปิดการแจ้งเตือนแล้ว' : 'ปิดการแจ้งเตือนแล้ว');
+    if (next) maybeNotifyDue();
+  };
+
+  $('#notify-days').onchange = async (e) => {
+    const v = Math.max(0, Math.min(14, Number(e.target.value) || 1));
+    await db.saveSettings({ notifyDaysBefore: v });
+    state.settings.notifyDaysBefore = v;
+    toast('บันทึกการตั้งค่าแล้ว');
+  };
+
+  $('#btn-export').onclick = () => exportBackup();
+  $('#import-file').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const replace = confirm(
+      'นำเข้าข้อมูล\n\nตกลง = แทนที่ข้อมูลทั้งหมด\nยกเลิก = รวมกับข้อมูลเดิม'
+    );
+    try {
+      await importBackup(file, replace ? 'replace' : 'merge');
+    } catch (err) {
+      toast(err.message || 'นำเข้าไม่สำเร็จ');
+    }
+  };
+
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (state.settings.theme === 'system') applyTheme();
+  });
+}
+
+/* ---------- Boot ---------- */
+async function boot() {
+  bindEvents();
+  navigate('home');
+  await loadAll();
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('./sw.js');
+    } catch {
+      /* offline first-run without SW is ok */
+    }
+  }
+}
+
+boot();
