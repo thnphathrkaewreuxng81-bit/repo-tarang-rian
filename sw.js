@@ -1,8 +1,9 @@
-const CACHE = 'tarang-rian-v1';
+const CACHE = 'tarang-rian-v2';
 const ASSETS = [
   './',
   './index.html',
   './css/app.css',
+  './css/v1_1.css',
   './js/db.js',
   './js/app.js',
   './manifest.json',

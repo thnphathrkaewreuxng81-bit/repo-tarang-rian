@@ -15,6 +15,8 @@ const state = {
   searchQuery: '',
   filterStatus: 'all',
   filterSubject: 'all',
+  filterDue: 'all',
+  filterDueDate: '',
   editingTaskId: null,
   editingSubjectId: null,
   editingSlotId: null
@@ -132,8 +134,55 @@ function renderHome() {
   $('#stat-done').textContent = done.length;
 
   renderCalendar();
+  const dayTitle = $('#home-day-tasks').parentElement.querySelector('.card-title');
+  if (dayTitle) dayTitle.textContent = `งานในวันที่ ${formatThaiDate(state.selectedDate)}`;
+  renderHomeShortcuts();
+  renderHomeTodaySchedule();
   renderTaskList($('#home-day-tasks'), tasksOnDate(state.selectedDate));
   renderTaskList($('#home-soon-list'), soon.slice(0, 8));
+}
+
+function renderHomeShortcuts() {
+  const box = $('#home-subject-chips');
+  if (!box) return;
+  if (!state.subjects.length) {
+    box.innerHTML = `<button type="button" class="chip" data-goto-subjects-empty>+ เพิ่มวิชาแรกของคุณ</button>`;
+    box.querySelector('[data-goto-subjects-empty]').onclick = () => openSubjectForm();
+    return;
+  }
+  box.innerHTML = state.subjects
+    .map((sub) => {
+      const pending = state.tasks.filter((t) => t.subjectId === sub.id && t.status === 'pending').length;
+      return `<button type="button" class="chip" data-shortcut-sub="${sub.id}"><span style="color:${sub.color}">●</span> ${escapeHtml(sub.name)}${pending ? ` (${pending})` : ''}</button>`;
+    })
+    .join('');
+  box.querySelectorAll('[data-shortcut-sub]').forEach((btn) => {
+    btn.onclick = () => {
+      navigate('subjects');
+      openSubjectDetail(btn.dataset.shortcutSub);
+    };
+  });
+}
+
+function renderHomeTodaySchedule() {
+  const box = $('#home-today-schedule');
+  if (!box) return;
+  const dow = new Date().getDay();
+  const slots = state.schedule.filter((s) => s.dayOfWeek === dow);
+  if (!slots.length) {
+    box.innerHTML = `<p class="muted" style="margin:0;font-size:0.85rem">${dow === 0 || dow === 6 ? 'วันนี้เป็นวันหยุดสุดสัปดาห์' : 'วันนี้ยังไม่มีคาบเรียนในตาราง'}</p>`;
+    return;
+  }
+  box.innerHTML = slots
+    .map((slot) => {
+      const sub = subjectById(slot.subjectId);
+      return `<div class="row-between" style="padding:0.3rem 0;border-bottom:1px solid var(--border)">
+        <span style="font-size:0.85rem;color:var(--muted)">${escapeHtml(slot.startTime || '')}–${escapeHtml(slot.endTime || '')}</span>
+        <span style="font-weight:600;font-size:0.9rem">${sub ? escapeHtml(sub.name) : '—'}</span>
+        <span class="muted" style="font-size:0.8rem">${escapeHtml(slot.room || '')}</span>
+      </div>`;
+    })
+    .join('');
 }
 
 function tasksOnDate(dateStr) {
@@ -144,7 +193,7 @@ function renderCalendar() {
   const y = state.calYear;
   const m = state.calMonth;
   const first = new Date(y, m, 1);
-  const startDow = (first.getDay() + 6) % 7; // Mon=0
+  const startDow = (first.getDay() + 6) % 7;
   const daysInMonth = new Date(y, m + 1, 0).getDate();
   const title = first.toLocaleDateString('th-TH', { month: 'long', year: 'numeric' });
   $('#cal-title').textContent = title;
@@ -337,11 +386,18 @@ function openSubjectForm(id = null) {
 
 async function confirmDeleteSubject(id) {
   const name = subjectById(id)?.name || '';
-  const ok = confirm(`ลบวิชา "${name}"?\n\nตกลง = เก็บงานไว้ (ไม่มีวิชา)\nถ้าต้องการลบงานด้วย ให้กดตกลงแล้วเลือกในขั้นถัดไป`);
-  if (!ok) return;
-  const delTasks = confirm('ต้องการลบงานทั้งหมดในวิชานี้ด้วยหรือไม่?\n\nตกลง = ลบงานด้วย\nยกเลิก = เก็บงานไว้');
-  await db.deleteSubject(id, { deleteTasks: delTasks });
-  closeModal();
+  const count = state.tasks.filter((t) => t.subjectId === id).length;
+  const choice = await showChoiceDialog({
+    title: `ลบวิชา "${name}"?`,
+    message: `วิชานี้มีงานอยู่ ${count} ชิ้น คุณต้องการจัดการงานเหล่านี้อย่างไร`,
+    choices: [
+      { label: 'เก็บงานไว้ (ไม่มีวิชา)', value: 'keep', cls: 'btn-primary' },
+      { label: `ลบงานด้วย (${count} ชิ้น)`, value: 'delete', cls: 'btn-danger' },
+      { label: 'ยกเลิก', value: null, cls: 'btn-secondary' }
+    ]
+  });
+  if (!choice) return;
+  await db.deleteSubject(id, { deleteTasks: choice === 'delete' });
   await loadAll();
   toast('ลบวิชาแล้ว');
 }
@@ -470,6 +526,21 @@ function renderSearch() {
   if (state.filterSubject !== 'all') {
     list = list.filter((t) => t.subjectId === state.filterSubject);
   }
+  const today = isoDate(new Date());
+  if (state.filterDue === 'overdue') {
+    list = list.filter((t) => t.status === 'pending' && t.dueDate && t.dueDate < today);
+  } else if (state.filterDue === 'today') {
+    list = list.filter((t) => t.dueDate === today);
+  } else if (state.filterDue === 'week') {
+    list = list.filter((t) => {
+      const d = daysUntil(t.dueDate);
+      return d !== null && d >= 0 && d <= 7;
+    });
+  } else if (state.filterDue === 'date') {
+    if (state.filterDueDate) list = list.filter((t) => t.dueDate === state.filterDueDate);
+  } else if (state.filterDue === 'none') {
+    list = list.filter((t) => !t.dueDate);
+  }
   if (q) {
     list = list.filter((t) => {
       const sub = subjectById(t.subjectId);
@@ -480,12 +551,16 @@ function renderSearch() {
   list.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
 
   const subFilter = $('#filter-subject');
-  if (subFilter && subFilter.options.length <= 1) {
+  if (subFilter) {
     subFilter.innerHTML =
       `<option value="all">ทุกวิชา</option>` +
       state.subjects.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
     subFilter.value = state.filterSubject;
   }
+  const dueFilter = $('#filter-due');
+  if (dueFilter) dueFilter.value = state.filterDue;
+  const dueWrap = $('#filter-due-date-wrap');
+  if (dueWrap) dueWrap.classList.toggle('hidden', state.filterDue !== 'date');
 
   renderTaskList($('#search-results'), list);
   $('#search-count').textContent = `${list.length} รายการ`;
@@ -493,6 +568,8 @@ function renderSearch() {
 
 /* ---------- Settings ---------- */
 function renderSettings() {
+  const snapBtn = $('#btn-restore-snapshot');
+  if (snapBtn) snapBtn.classList.toggle('hidden', !state.settings.preImportSnapshot);
   const theme = state.settings.theme || 'system';
   $$('[data-theme-opt]').forEach((el) => {
     el.classList.toggle('active', el.dataset.themeOpt === theme);
@@ -552,21 +629,22 @@ async function openTaskModal(id = null, presets = {}) {
         <option value="done" ${existing?.status === 'done' ? 'selected' : ''}>ทำแล้ว</option>
       </select>
     </div>
-    ${
-      existing
-        ? `<div class="field">
-      <label>ไฟล์แนบ</label>
+    <div class="field">
+      <label>ไฟล์แนบ (รูป / PDF / ลิงก์)</label>
       <div class="att-list" id="att-list">${renderAttachmentsHtml(attachments)}</div>
+      <div id="att-queue-list"></div>
       <div class="row" style="margin-top:0.5rem;gap:0.4rem;flex-wrap:wrap">
         <label class="btn btn-secondary" style="min-height:36px;padding:0.35rem 0.7rem">
-          แนบไฟล์
-          <input type="file" id="att-file" accept="image/*,application/pdf" hidden />
+          เลือกไฟล์
+          <input type="file" id="att-file" accept="image/*,application/pdf" multiple hidden />
+        </label>
+        <label class="btn btn-secondary" style="min-height:36px;padding:0.35rem 0.7rem">
+          ถ่ายรูป
+          <input type="file" id="att-camera" accept="image/*" capture="environment" hidden />
         </label>
         <button type="button" class="btn btn-secondary" id="btn-att-link" style="min-height:36px;padding:0.35rem 0.7rem">แนบลิงก์</button>
       </div>
-    </div>`
-        : `<p class="muted" style="font-size:0.8rem">บันทึกงานก่อน แล้วจึงแนบไฟล์ได้</p>`
-    }
+    </div>
     <div class="form-actions">
       ${existing ? `<button type="button" class="btn btn-danger" id="btn-del-task">ลบ</button>` : ''}
       <button type="button" class="btn btn-secondary" id="btn-cancel">ยกเลิก</button>
@@ -574,7 +652,7 @@ async function openTaskModal(id = null, presets = {}) {
     </div>
   `;
   openModal();
-  wireAttachmentUi(id);
+  const queued = await wireAttachmentUi(id);
   $('#btn-cancel').onclick = closeModal;
   const del = $('#btn-del-task');
   if (del) {
@@ -598,72 +676,139 @@ async function openTaskModal(id = null, presets = {}) {
         instructions: $('#task-inst').value,
         status: $('#task-status').value
       });
+      for (const f of queued.getFiles()) {
+        await db.saveAttachment({ taskId: saved.id, fileName: f.name, fileType: f.type, blob: f });
+      }
+      queued.clear();
       closeModal();
       await loadAll();
       toast('บันทึกงานแล้ว');
-      if (!id) openTaskModal(saved.id);
     } catch (err) {
       toast(err.message || 'บันทึกไม่สำเร็จ');
     }
   };
 }
 
+const attUrls = new Map();
+
+function getAttUrl(att) {
+  if (!att.blob) return null;
+  if (!attUrls.has(att.id)) attUrls.set(att.id, URL.createObjectURL(att.blob));
+  return attUrls.get(att.id);
+}
+
+function releaseAttUrls() {
+  for (const u of attUrls.values()) URL.revokeObjectURL(u);
+  attUrls.clear();
+}
+
 function renderAttachmentsHtml(attachments) {
   if (!attachments.length) return `<p class="muted" style="margin:0;font-size:0.85rem">ยังไม่มีไฟล์แนบ</p>`;
   return attachments
     .map((a) => {
+      const isImg = (a.fileType || '').startsWith('image/') && a.blob;
+      const icon = a.url ? '🔗' : isImg ? '' : '📄';
+      const thumb = isImg ? `<img class="att-thumb" src="${getAttUrl(a)}" alt="" />` : `<span style="width:36px;text-align:center">${icon}</span>`;
       const label = escapeHtml(a.fileName || a.url || 'ไฟล์');
       return `
         <div class="att-item">
-          <a href="#" data-open-att="${a.id}">${label}</a>
+          ${thumb}
+          <a href="#" data-open-att="${a.id}" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${label}</a>
           <button type="button" class="muted" data-del-att="${a.id}" aria-label="ลบ">✕</button>
         </div>`;
     })
     .join('');
 }
 
-function wireAttachmentUi(taskId) {
-  if (!taskId) return;
+async function wireAttachmentUi(taskId) {
+  const queuedFiles = [];
+  const listEl = $('#att-list');
+  const queueEl = $('#att-queue-list');
+
+  const api = {
+    getFiles: () => queuedFiles.slice(),
+    clear: () => { queuedFiles.length = 0; }
+  };
+
+  const refreshQueue = () => {
+    if (!queueEl) return;
+    queueEl.innerHTML = queuedFiles
+      .map((f, i) => `<div class="att-item"><span style="width:36px;text-align:center">⏳</span><span style="flex:1;font-size:0.85rem;overflow:hidden;text-overflow:ellipsis">${escapeHtml(f.name)} (รอบันทึกงาน)</span><button type="button" class="muted" data-rm-q="${i}">✕</button></div>`)
+      .join('');
+    queueEl.querySelectorAll('[data-rm-q]').forEach((b) => {
+      b.onclick = () => {
+        queuedFiles.splice(Number(b.dataset.rmQ), 1);
+        refreshQueue();
+      };
+    });
+  };
+
+  const handleFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    for (const file of files) {
+      if (file.size > 8 * 1024 * 1024) {
+        toast(`"${file.name}" ใหญ่เกิน 8 MB`);
+        continue;
+      }
+      if (taskId) {
+        await db.saveAttachment({ taskId, fileName: file.name, fileType: file.type, blob: file });
+      } else {
+        queuedFiles.push(file);
+      }
+    }
+    if (!files.length) return;
+    if (taskId) {
+      const atts = await db.listAttachments(taskId);
+      releaseAttUrls();
+      listEl.innerHTML = renderAttachmentsHtml(atts);
+      bindOpenDelete(taskId, listEl);
+      toast('แนบไฟล์แล้ว');
+    }
+    refreshQueue();
+  };
+
   const fileInput = $('#att-file');
   if (fileInput) {
-    fileInput.onchange = async () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      if (file.size > 8 * 1024 * 1024) {
-        toast('ไฟล์ใหญ่เกิน 8 MB');
-        return;
-      }
-      await db.saveAttachment({
-        taskId,
-        fileName: file.name,
-        fileType: file.type,
-        blob: file
-      });
-      toast('แนบไฟล์แล้ว');
-      openTaskModal(taskId);
+    fileInput.onchange = () => {
+      handleFiles(fileInput.files);
+      fileInput.value = '';
     };
   }
+  const camInput = $('#att-camera');
+  if (camInput) {
+    camInput.onchange = () => {
+      handleFiles(camInput.files);
+      camInput.value = '';
+    };
+  }
+
   const linkBtn = $('#btn-att-link');
   if (linkBtn) {
     linkBtn.onclick = async () => {
-      const url = prompt('วางลิงก์เว็บไซต์');
+      const url = prompt('วางลิงก์เว็บไซต์ (เช่น https://...)');
       if (!url) return;
       try {
-        const u = new URL(url);
-        await db.saveAttachment({
-          taskId,
-          fileName: u.hostname,
-          fileType: 'text/uri-list',
-          url: u.href
-        });
+        const u = new URL(url.startsWith('http') ? url : `https://${url}`);
+        if (!taskId) {
+          toast('กรุณาบันทึกงานก่อน แล้วแนบลิงก์ภายหลัง');
+          return;
+        }
+        await db.saveAttachment({ taskId, fileName: u.hostname, fileType: 'text/uri-list', url: u.href });
+        listEl.innerHTML = renderAttachmentsHtml(await db.listAttachments(taskId));
+        bindOpenDelete(taskId, listEl);
         toast('แนบลิงก์แล้ว');
-        openTaskModal(taskId);
       } catch {
         toast('ลิงก์ไม่ถูกต้อง');
       }
     };
   }
-  $$('[data-open-att]').forEach((a) => {
+
+  if (taskId) bindOpenDelete(taskId, listEl);
+  return api;
+}
+
+function bindOpenDelete(taskId, listEl) {
+  listEl.querySelectorAll('[data-open-att]').forEach((a) => {
     a.onclick = async (e) => {
       e.preventDefault();
       const att = await db.getAttachment(a.dataset.openAtt);
@@ -673,29 +818,90 @@ function wireAttachmentUi(taskId) {
         return;
       }
       if (att.blob) {
-        const obj = URL.createObjectURL(att.blob);
-        window.open(obj, '_blank');
-        setTimeout(() => URL.revokeObjectURL(obj), 60000);
+        const obj = getAttUrl(att);
+        if ((att.fileType || '').startsWith('image/')) {
+          openLightbox(obj, att.fileName);
+        } else {
+          const link = document.createElement('a');
+          link.href = obj;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          toast('กำลังเปิดไฟล์ในแอปอ่านไฟล์ของเครื่อง');
+        }
       }
     };
   });
-  $$('[data-del-att]').forEach((btn) => {
+  listEl.querySelectorAll('[data-del-att]').forEach((btn) => {
     btn.onclick = async () => {
       if (!confirm('ลบไฟล์แนบนี้?')) return;
       await db.deleteAttachment(btn.dataset.delAtt);
-      openTaskModal(taskId);
+      listEl.innerHTML = renderAttachmentsHtml(await db.listAttachments(taskId));
+      bindOpenDelete(taskId, listEl);
     };
   });
 }
 
+function openLightbox(url, name) {
+  $('#lightbox-img').src = url;
+  $('#lightbox-name').textContent = name || '';
+  const dl = $('#lightbox-download');
+  dl.href = url;
+  dl.download = name || 'image';
+  $('#lightbox').classList.add('open');
+}
+
+function closeLightbox() {
+  $('#lightbox').classList.remove('open');
+  $('#lightbox-img').src = '';
+}
+
 /* ---------- Modal helpers ---------- */
 function openModal() {
+  $('#modal-close').onclick = closeModal;
+  $('#modal-backdrop').onclick = (e) => {
+    if (e.target === $('#modal-backdrop')) closeModal();
+  };
   $('#modal-backdrop').classList.add('open');
 }
 
 function closeModal() {
   $('#modal-backdrop').classList.remove('open');
   $('#modal-body').innerHTML = '';
+  releaseAttUrls();
+}
+
+function showChoiceDialog({ title, message, choices }) {
+  return new Promise((resolve) => {
+    $('#modal-title').textContent = title;
+    $('#modal-body').innerHTML = `
+      <p style="margin:0 0 0.9rem;font-size:0.92rem">${escapeHtml(message)}</p>
+      <div class="stack" id="choice-actions"></div>
+    `;
+    const box = $('#choice-actions');
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      closeModal();
+      resolve(v);
+    };
+    choices.forEach((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn ${c.cls || 'btn-secondary'} btn-block`;
+      b.textContent = c.label;
+      b.onclick = () => finish(c.value);
+      box.appendChild(b);
+    });
+    $('#modal-backdrop').classList.add('open');
+    $('#modal-close').onclick = () => finish(null);
+    $('#modal-backdrop').onclick = (e) => {
+      if (e.target === $('#modal-backdrop')) finish(null);
+    };
+  });
 }
 
 /* ---------- Notifications (best-effort) ---------- */
@@ -749,17 +955,42 @@ async function exportBackup() {
   toast('ส่งออกข้อมูลแล้ว');
 }
 
-async function importBackup(file, mode) {
+function validateBackup(payload) {
+  if (!payload || typeof payload !== 'object') throw new Error('ไฟล์ไม่ใช่ JSON ออบเจ็กต์');
+  if (payload.app !== 'ตารางเรียน') throw new Error('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอปตารางเรียน');
+  for (const k of ['subjects', 'tasks', 'schedule']) {
+    if (payload[k] !== undefined && !Array.isArray(payload[k])) throw new Error(`ข้อมูลส่วน ${k} ผิดรูปแบบ`);
+  }
+  return true;
+}
+
+async function importBackup(file) {
   const text = await file.text();
   let payload;
   try {
     payload = JSON.parse(text);
   } catch {
-    throw new Error('อ่านไฟล์ JSON ไม่ได้');
+    throw new Error('อ่านไฟล์ JSON ไม่ได้ ไฟล์อาจเสียหาย');
   }
+  validateBackup(payload);
+
+  const mode = await showChoiceDialog({
+    title: 'นำเข้าไฟล์สำรอง',
+    message: `ไฟล์นี้มีวิชา ${(payload.subjects || []).length} วิชา และงาน ${(payload.tasks || []).length} ชิ้น — ต้องการนำเข้าอย่างไร?`,
+    choices: [
+      { label: 'รวมกับข้อมูลเดิม (แนะนำ)', value: 'merge', cls: 'btn-primary' },
+      { label: 'แทนที่ข้อมูลทั้งหมด (มีจุดคืนชีวิตให้)', value: 'replace', cls: 'btn-danger' },
+      { label: 'ยกเลิก', value: null, cls: 'btn-secondary' }
+    ]
+  });
+  if (!mode) return;
+
+  const before = await db.exportData();
   await db.importData(payload, { mode });
+  // Save pre-import snapshot AFTER import because replace mode clears the settings store
+  await db.setSetting('preImportSnapshot', before);
   await loadAll();
-  toast(mode === 'replace' ? 'กู้คืนแบบแทนที่แล้ว' : 'นำเข้าและรวมข้อมูลแล้ว');
+  toast(mode === 'replace' ? 'กู้คืนแบบแทนที่แล้ว (กู้ย้อนได้)' : 'นำเข้าและรวมข้อมูลแล้ว');
 }
 
 /* ---------- Utils ---------- */
@@ -776,6 +1007,10 @@ function escapeAttr(str) {
 }
 
 /* ---------- Events ---------- */
+function syncStatusChips() {
+  $$('[data-status-filter]').forEach((c) => c.classList.toggle('active', c.dataset.statusFilter === state.filterStatus));
+}
+
 function bindEvents() {
   $$('.nav-item').forEach((item) => {
     item.addEventListener('click', () => navigate(item.dataset.page));
@@ -817,7 +1052,7 @@ function bindEvents() {
   $$('[data-status-filter]').forEach((chip) => {
     chip.addEventListener('click', () => {
       state.filterStatus = chip.dataset.statusFilter;
-      $$('[data-status-filter]').forEach((c) => c.classList.toggle('active', c === chip));
+      syncStatusChips();
       renderSearch();
     });
   });
@@ -826,6 +1061,58 @@ function bindEvents() {
     state.filterSubject = e.target.value;
     renderSearch();
   });
+
+  $('#filter-due').addEventListener('change', (e) => {
+    state.filterDue = e.target.value;
+    renderSearch();
+  });
+  $('#filter-due-date').addEventListener('change', (e) => {
+    state.filterDueDate = e.target.value;
+    renderSearch();
+  });
+
+  $('#stat-card-pending').onclick = () => {
+    state.filterStatus = 'pending';
+    state.filterDue = 'all';
+    syncStatusChips();
+    navigate('search');
+  };
+  $('#stat-card-done').onclick = () => {
+    state.filterStatus = 'done';
+    state.filterDue = 'all';
+    syncStatusChips();
+    navigate('search');
+  };
+  $('#stat-card-soon').onclick = () => {
+    state.filterStatus = 'pending';
+    state.filterDue = 'week';
+    syncStatusChips();
+    navigate('search');
+  };
+  $('#btn-goto-subjects').onclick = () => navigate('subjects');
+
+  $('#lightbox-close').onclick = closeLightbox;
+  $('#lightbox').addEventListener('click', (e) => {
+    if (e.target === $('#lightbox')) closeLightbox();
+  });
+
+  $('#btn-restore-snapshot').onclick = async () => {
+    const snap = state.settings.preImportSnapshot;
+    if (!snap) return;
+    const ok = await showChoiceDialog({
+      title: 'ย้อนกลับข้อมูลก่อนนำเข้า',
+      message: 'ข้อมูลปัจจุบันจะถูกแทนที่ด้วยข้อมูล ณ ก่อนนำเข้าครั้งล่าสุด',
+      choices: [
+        { label: 'ยืนยันย้อนกลับ', value: true, cls: 'btn-primary' },
+        { label: 'ยกเลิก', value: false, cls: 'btn-secondary' }
+      ]
+    });
+    if (!ok) return;
+    await db.importData(snap, { mode: 'replace' });
+    await db.setSetting('preImportSnapshot', snap);
+    await loadAll();
+    toast('ย้อนกลับข้อมูลแล้ว');
+  };
 
   $$('[data-theme-opt]').forEach((chip) => {
     chip.addEventListener('click', async () => {
@@ -862,11 +1149,8 @@ function bindEvents() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const replace = confirm(
-      'นำเข้าข้อมูล\n\nตกลง = แทนที่ข้อมูลทั้งหมด\nยกเลิก = รวมกับข้อมูลเดิม'
-    );
     try {
-      await importBackup(file, replace ? 'replace' : 'merge');
+      await importBackup(file);
     } catch (err) {
       toast(err.message || 'นำเข้าไม่สำเร็จ');
     }
