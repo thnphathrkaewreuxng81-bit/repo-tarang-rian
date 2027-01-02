@@ -2,7 +2,7 @@ name: Validate JavaScript
 
 on:
   push:
-    branches: [main, feature/storage-v2]
+    branches: [main, feature/storage-v2, feature/supabase-optional-backup]
   pull_request:
     branches: [main]
 
@@ -18,3 +18,4 @@ jobs:
         run: |
           node --check js/db.js
           node --check js/app.js
+          node --check js/supabase-sync.js
