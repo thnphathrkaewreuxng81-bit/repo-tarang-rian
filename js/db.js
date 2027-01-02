@@ -375,6 +375,8 @@ export async function exportData() {
     getAll(STORES.settings)
   ]);
 
+  // Internal recovery snapshots must not be copied into user backup files.
+  const exportedSettings = settings.filter((row) => row.key !== 'preImportSnapshot');
   const attachmentsOut = [];
   for (const attachment of attachments) {
     attachmentsOut.push({
@@ -398,7 +400,7 @@ export async function exportData() {
     tasks,
     attachments: attachmentsOut,
     schedule,
-    settings
+    settings: exportedSettings
   };
 }
 
@@ -446,7 +448,7 @@ export function validateBackup(payload) {
   return validateBackupPayload(payload);
 }
 
-export async function importData(payload, { mode = 'merge' } = {}) {
+export async function importData(payload, { mode = 'merge', preImportSnapshot = null } = {}) {
   validateBackupPayload(payload);
   if (!['merge', 'replace'].includes(mode)) throw new Error('รูปแบบการนำเข้าไม่ถูกต้อง');
 
@@ -478,6 +480,12 @@ export async function importData(payload, { mode = 'merge' } = {}) {
   for (const attachment of attachments) tx.objectStore(STORES.attachments).put(attachment);
   for (const slot of payload.schedule || []) tx.objectStore(STORES.schedule).put(slot);
   for (const setting of payload.settings || []) tx.objectStore(STORES.settings).put(setting);
+  if (preImportSnapshot) {
+    tx.objectStore(STORES.settings).put({
+      key: 'preImportSnapshot',
+      value: preImportSnapshot
+    });
+  }
 
   await done;
   return { imported: true, mode };
