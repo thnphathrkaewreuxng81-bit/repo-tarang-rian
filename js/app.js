@@ -683,6 +683,32 @@ function renderSearch() {
 }
 
 /* ---------- Settings ---------- */
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes)) return 'ไม่ทราบ';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+async function renderStorageInfo() {
+  const el = $('#storage-info');
+  if (!el) return;
+  try {
+    const info = await db.getStorageInfo();
+    if (!info.supported) {
+      el.textContent = 'เบราว์เซอร์ไม่เปิดเผยข้อมูลพื้นที่จัดเก็บ';
+      return;
+    }
+    const usage = formatBytes(info.usage || 0);
+    const quota = formatBytes(info.quota || 0);
+    const persistence = info.persisted ? 'เปิดการเก็บข้อมูลถาวรแล้ว' : 'ยังไม่ได้รับสิทธิ์เก็บข้อมูลถาวร';
+    el.textContent = `ใช้ประมาณ ${usage} จาก ${quota} · ${persistence}`;
+  } catch {
+    el.textContent = 'ตรวจสอบพื้นที่จัดเก็บไม่ได้';
+  }
+}
+
 function renderSettings() {
   const snapBtn = $('#btn-restore-snapshot');
   if (snapBtn) snapBtn.classList.toggle('hidden', !state.settings.preImportSnapshot);
@@ -693,6 +719,7 @@ function renderSettings() {
   const sw = $('#sw-notify');
   if (sw) sw.classList.toggle('on', !!state.settings.notificationsEnabled);
   $('#notify-days').value = String(state.settings.notifyDaysBefore ?? 1);
+  renderStorageInfo();
 }
 
 /* ---------- Task modal ---------- */
@@ -1113,9 +1140,7 @@ async function importBackup(file) {
   if (!mode) return;
 
   const before = await db.exportData();
-  await db.importData(payload, { mode });
-  // Save pre-import snapshot AFTER import because replace mode clears the settings store
-  await db.setSetting('preImportSnapshot', before);
+  await db.importData(payload, { mode, preImportSnapshot: before });
   await loadAll();
   toast(mode === 'replace' ? 'กู้คืนแบบแทนที่แล้ว (กู้ย้อนได้)' : 'นำเข้าและรวมข้อมูลแล้ว');
 }
@@ -1274,6 +1299,28 @@ function bindEvents() {
   };
 
   $('#btn-export').onclick = () => exportBackup();
+
+  $('#btn-persist-storage').onclick = async () => {
+    try {
+      const granted = await db.requestPersistentStorage();
+      toast(granted ? 'เปิดการเก็บข้อมูลถาวรแล้ว' : 'เบราว์เซอร์ยังไม่อนุญาตการเก็บข้อมูลถาวร');
+      await renderStorageInfo();
+    } catch (err) {
+      toast(err.message || 'ตั้งค่าพื้นที่จัดเก็บไม่สำเร็จ');
+    }
+  };
+
+  $('#btn-restore-snapshot').onclick = async () => {
+    if (!confirm('ต้องการย้อนกลับไปยังข้อมูลก่อนนำเข้าสำรองครั้งล่าสุดหรือไม่?')) return;
+    try {
+      await db.restoreSnapshot();
+      await loadAll();
+      toast('ย้อนกลับข้อมูลแล้ว');
+    } catch (err) {
+      toast(err.message || 'ย้อนกลับข้อมูลไม่สำเร็จ');
+    }
+  };
+
   $('#import-file').onchange = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
