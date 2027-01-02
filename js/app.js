@@ -2,6 +2,16 @@ import * as db from './db.js';
 
 const DAYS = ['', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์'];
 const COLORS = ['#2563eb', '#7c3aed', '#db2777', '#dc2626', '#d97706', '#16a34a', '#0891b2', '#475569'];
+const PERIODS = [
+  ['คาบ 1', '08:30', '09:20'],
+  ['คาบ 2', '09:20', '10:10'],
+  ['คาบ 3', '10:10', '11:00'],
+  ['คาบ 4', '11:00', '11:50'],
+  ['คาบ 5', '12:50', '13:40'],
+  ['คาบ 6', '13:40', '14:30'],
+  ['คาบ 7', '14:30', '15:20'],
+  ['คาบ 8', '15:20', '16:10']
+];
 
 const state = {
   page: 'home',
@@ -19,7 +29,9 @@ const state = {
   filterDueDate: '',
   editingTaskId: null,
   editingSubjectId: null,
-  editingSlotId: null
+  editingSlotId: null,
+  scheduleDay: (new Date().getDay() >= 1 && new Date().getDay() <= 5) ? new Date().getDay() : 1,
+  subjectTaskFilter: 'all'
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -315,10 +327,22 @@ function renderSubjects() {
   });
 }
 
+function renderSubjectDetailTasks(id) {
+  const box = $('#subject-tasks');
+  if (!box) return;
+  let tasks = state.tasks.filter((t) => t.subjectId === id);
+  if (state.subjectTaskFilter !== 'all') tasks = tasks.filter((t) => t.status === state.subjectTaskFilter);
+  tasks.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+    return (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+  });
+  renderTaskList(box, tasks);
+}
+
 function openSubjectDetail(id) {
   const sub = subjectById(id);
   if (!sub) return;
-  const tasks = state.tasks.filter((t) => t.subjectId === id);
+  state.subjectTaskFilter = 'all';
   const body = $('#modal-body');
   $('#modal-title').textContent = sub.name;
   body.innerHTML = `
@@ -330,10 +354,22 @@ function openSubjectDetail(id) {
       <span class="card-title" style="margin:0">งานในวิชานี้</span>
       <button type="button" class="btn btn-primary" id="btn-add-task-sub" style="min-height:36px;padding:0.35rem 0.75rem">+ งาน</button>
     </div>
+    <div class="chip-row" style="margin-bottom:0.5rem">
+      <button type="button" class="chip active" data-sub-task-filter="all">ทั้งหมด</button>
+      <button type="button" class="chip" data-sub-task-filter="pending">ยังไม่ทำ</button>
+      <button type="button" class="chip" data-sub-task-filter="done">ทำแล้ว</button>
+    </div>
     <div id="subject-tasks"></div>
   `;
   openModal();
-  renderTaskList($('#subject-tasks'), tasks);
+  renderSubjectDetailTasks(id);
+  $$('[data-sub-task-filter]').forEach((chip) => {
+    chip.onclick = () => {
+      state.subjectTaskFilter = chip.dataset.subTaskFilter;
+      $$('[data-sub-task-filter]').forEach((c) => c.classList.toggle('active', c === chip));
+      renderSubjectDetailTasks(id);
+    };
+  });
   $('#btn-add-task-sub').onclick = () => openTaskModal(null, { subjectId: id });
   $('#btn-edit-subject').onclick = () => openSubjectForm(id);
   $('#btn-del-subject').onclick = () => confirmDeleteSubject(id);
@@ -404,37 +440,103 @@ async function confirmDeleteSubject(id) {
 
 /* ---------- Schedule ---------- */
 function renderSchedule() {
+  const tabs = $('#schedule-day-tabs');
+  if (tabs) {
+    tabs.innerHTML = [1, 2, 3, 4, 5]
+      .map((d) => {
+        const n = state.schedule.filter((s) => s.dayOfWeek === d).length;
+        return `<button type="button" class="chip ${state.scheduleDay === d ? 'active' : ''}" data-sched-day="${d}">${DAYS[d]}${n ? ` (${n})` : ''}</button>`;
+      })
+      .join('');
+    tabs.querySelectorAll('[data-sched-day]').forEach((b) => {
+      b.onclick = () => {
+        state.scheduleDay = Number(b.dataset.schedDay);
+        renderSchedule();
+      };
+    });
+  }
+  const titleEl = $('#schedule-day-title');
+  if (titleEl) {
+    const isToday = new Date().getDay() === state.scheduleDay;
+    titleEl.textContent = `${DAYS[state.scheduleDay]}${isToday ? ' (วันนี้)' : ''}`;
+  }
   const box = $('#schedule-list');
-  if (!state.schedule.length) {
-    box.innerHTML = `<div class="empty-state"><p>ยังไม่มีตารางเรียน<br>กด + เพื่อเพิ่มคาบเรียน</p></div>`;
+  const slots = state.schedule.filter((s) => s.dayOfWeek === state.scheduleDay);
+  if (!slots.length) {
+    box.innerHTML = `<div class="empty-state"><p>วัน${DAYS[state.scheduleDay]}ยังไม่มีคาบเรียน<br>กด + เพิ่มคาบ หรือ คัดลอกวัน จากวันอื่นได้</p></div>`;
     return;
   }
-  let html = '';
-  for (let day = 1; day <= 5; day++) {
-    const slots = state.schedule.filter((s) => s.dayOfWeek === day);
-    if (!slots.length) continue;
-    html += `<div class="schedule-day"><h3>${DAYS[day]}</h3>`;
-    for (const slot of slots) {
+  box.innerHTML = slots
+    .map((slot) => {
       const sub = subjectById(slot.subjectId);
-      html += `
+      return `
         <button type="button" class="slot" data-slot="${slot.id}" style="width:100%;text-align:left">
           <time>${escapeHtml(slot.startTime || '--:--')}<br>${escapeHtml(slot.endTime || '')}</time>
-          <div>
-            <div class="item-title" style="margin:0">${sub ? escapeHtml(sub.name) : '—'}</div>
-            <div class="item-meta">${slot.room ? escapeHtml(slot.room) : ''}${slot.note ? ' · ' + escapeHtml(slot.note) : ''}</div>
+          <div style="flex:1">
+            <div class="item-title" style="margin:0"><span style="color:${sub ? sub.color : '#888'}">●</span> ${sub ? escapeHtml(sub.name) : '—'}</div>
+            <div class="item-meta">${slot.room ? 'ห้อง ' + escapeHtml(slot.room) : ''}${slot.room && slot.note ? ' · ' : ''}${slot.note ? escapeHtml(slot.note) : ''}</div>
           </div>
           <span class="muted">›</span>
         </button>`;
-    }
-    html += `</div>`;
-  }
-  box.innerHTML = html || `<div class="empty-state"><p>ยังไม่มีตารางเรียน</p></div>`;
+    })
+    .join('');
   box.querySelectorAll('[data-slot]').forEach((el) => {
     el.onclick = () => openSlotForm(el.dataset.slot);
   });
 }
 
-function openSlotForm(id = null) {
+async function openCopyDayModal() {
+  const fromDay = state.scheduleDay;
+  const srcSlots = state.schedule.filter((s) => s.dayOfWeek === fromDay);
+  if (!srcSlots.length) {
+    toast(`วัน${DAYS[fromDay]}ยังไม่มีคาบให้คัดลอก`);
+    return;
+  }
+  const others = [1, 2, 3, 4, 5].filter((d) => d !== fromDay);
+  $('#modal-title').textContent = `คัดลอกคาบจากวัน${DAYS[fromDay]}`;
+  $('#modal-body').innerHTML = `
+    <p class="muted" style="margin:0 0 0.4rem;font-size:0.85rem">คัดลอก ${srcSlots.length} คาบ ไปยังวันที่เลือก</p>
+    ${others.map((d) => `<label class="copy-day-row"><input type="checkbox" data-copy-to="${d}" /> วัน${DAYS[d]}</label>`).join('')}
+    <label class="copy-day-row" style="margin-top:0.3rem"><input type="checkbox" id="copy-replace" /> <span style="color:var(--danger,#dc2626)">แทนที่คาบเดิมในวันปลายทางทั้งหมด</span></label>
+    <div class="form-actions">
+      <button type="button" class="btn btn-secondary" id="btn-copy-cancel">ยกเลิก</button>
+      <button type="button" class="btn btn-primary" id="btn-copy-confirm">คัดลอก</button>
+    </div>
+  `;
+  openModal();
+  $('#btn-copy-cancel').onclick = closeModal;
+  $('#btn-copy-confirm').onclick = async () => {
+    const targets = $$('[data-copy-to]').filter((c) => c.checked).map((c) => Number(c.dataset.copyTo));
+    if (!targets.length) {
+      toast('กรุณาเลือกวันปลายทางอย่างน้อย 1 วัน');
+      return;
+    }
+    const replace = $('#copy-replace').checked;
+    if (replace && !confirm('คำเตือน: คาบเดิมในวันปลายทางที่เลือกจะถูกลบและแทนที่ ยืนยันหรือไม่?')) return;
+    for (const d of targets) {
+      if (replace) {
+        for (const old of state.schedule.filter((s) => s.dayOfWeek === d)) {
+          await db.deleteScheduleSlot(old.id);
+        }
+      }
+      for (const s of srcSlots) {
+        await db.saveScheduleSlot({
+          subjectId: s.subjectId,
+          dayOfWeek: d,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          room: s.room,
+          note: s.note
+        });
+      }
+    }
+    closeModal();
+    await loadAll();
+    toast('คัดลอกตารางเรียนแล้ว');
+  };
+}
+
+function openSlotForm(id = null, presets = {}) {
   state.editingSlotId = id;
   const existing = id ? state.schedule.find((s) => s.id === id) : null;
   $('#modal-title').textContent = existing ? 'แก้ไขคาบเรียน' : 'เพิ่มคาบเรียน';
@@ -453,18 +555,25 @@ function openSlotForm(id = null) {
       <label>วัน</label>
       <select id="slot-day">
         ${[1, 2, 3, 4, 5]
-          .map((d) => `<option value="${d}" ${existing?.dayOfWeek === d ? 'selected' : ''}>${DAYS[d]}</option>`)
+          .map((d) => `<option value="${d}" ${(existing?.dayOfWeek || presets.dayOfWeek || state.scheduleDay) === d ? 'selected' : ''}>${DAYS[d]}</option>`)
           .join('')}
+      </select>
+    </div>
+    <div class="field">
+      <label>เลือกคาบมาตรฐาน (เติมเวลาอัตโนมัติ ปรับเองได้)</label>
+      <select id="slot-period-preset">
+        <option value="">— กำหนดเวลาเอง —</option>
+        ${PERIODS.map((p, i) => `<option value="${i}">${p[0]} (${p[1]} – ${p[2]})</option>`).join('')}
       </select>
     </div>
     <div class="row" style="gap:0.5rem">
       <div class="field" style="flex:1">
         <label>เริ่ม</label>
-        <input type="time" id="slot-start" value="${escapeAttr(existing?.startTime || '08:30')}" />
+        <input type="time" id="slot-start" value="${escapeAttr(existing?.startTime || presets.startTime || '08:30')}" />
       </div>
       <div class="field" style="flex:1">
         <label>จบ</label>
-        <input type="time" id="slot-end" value="${escapeAttr(existing?.endTime || '09:20')}" />
+        <input type="time" id="slot-end" value="${escapeAttr(existing?.endTime || presets.endTime || '09:20')}" />
       </div>
     </div>
     <div class="field">
@@ -482,6 +591,13 @@ function openSlotForm(id = null) {
     </div>
   `;
   openModal();
+  $('#slot-period-preset').onchange = (e) => {
+    const idx = e.target.value;
+    if (idx === '') return;
+    const p = PERIODS[Number(idx)];
+    $('#slot-start').value = p[1];
+    $('#slot-end').value = p[2];
+  };
   if (!state.subjects.length) {
     toast('เพิ่มวิชาก่อน จึงจะสร้างตารางได้');
   }
@@ -676,8 +792,13 @@ async function openTaskModal(id = null, presets = {}) {
         instructions: $('#task-inst').value,
         status: $('#task-status').value
       });
-      for (const f of queued.getFiles()) {
-        await db.saveAttachment({ taskId: saved.id, fileName: f.name, fileType: f.type, blob: f });
+      for (const q of queued.getFiles()) {
+        if (q.isLink) {
+          await db.saveAttachment({ taskId: saved.id, fileName: q.name, fileType: 'text/uri-list', url: q.url });
+        } else {
+          const f = q.file;
+          await db.saveAttachment({ taskId: saved.id, fileName: f.name, fileType: f.type, blob: f });
+        }
       }
       queued.clear();
       closeModal();
@@ -733,7 +854,11 @@ async function wireAttachmentUi(taskId) {
   const refreshQueue = () => {
     if (!queueEl) return;
     queueEl.innerHTML = queuedFiles
-      .map((f, i) => `<div class="att-item"><span style="width:36px;text-align:center">⏳</span><span style="flex:1;font-size:0.85rem;overflow:hidden;text-overflow:ellipsis">${escapeHtml(f.name)} (รอบันทึกงาน)</span><button type="button" class="muted" data-rm-q="${i}">✕</button></div>`)
+      .map((q, i) => {
+        const icon = q.isLink ? '🔗' : '📎';
+        const label = q.isLink ? `ลิงก์: ${q.url}` : `${q.file.name} (รอบันทึกงาน)`;
+        return `<div class="att-item"><span style="width:36px;text-align:center">${icon}</span><span style="flex:1;font-size:0.85rem;overflow:hidden;text-overflow:ellipsis">${escapeHtml(label)}</span><button type="button" class="muted" data-rm-q="${i}">✕</button></div>`;
+      })
       .join('');
     queueEl.querySelectorAll('[data-rm-q]').forEach((b) => {
       b.onclick = () => {
@@ -753,7 +878,7 @@ async function wireAttachmentUi(taskId) {
       if (taskId) {
         await db.saveAttachment({ taskId, fileName: file.name, fileType: file.type, blob: file });
       } else {
-        queuedFiles.push(file);
+        queuedFiles.push({ file });
       }
     }
     if (!files.length) return;
@@ -790,7 +915,9 @@ async function wireAttachmentUi(taskId) {
       try {
         const u = new URL(url.startsWith('http') ? url : `https://${url}`);
         if (!taskId) {
-          toast('กรุณาบันทึกงานก่อน แล้วแนบลิงก์ภายหลัง');
+          queuedFiles.push({ isLink: true, url: u.href, name: u.hostname });
+          refreshQueue();
+          toast('เพิ่มลิงก์ในรายการแล้ว กดบันทึกงานเพื่อเก็บ');
           return;
         }
         await db.saveAttachment({ taskId, fileName: u.hostname, fileType: 'text/uri-list', url: u.href });
@@ -1035,7 +1162,7 @@ function bindEvents() {
 
   $('#fab').onclick = () => {
     if (state.page === 'subjects') openSubjectForm();
-    else if (state.page === 'schedule') openSlotForm();
+    else if (state.page === 'schedule') openSlotForm(null, { dayOfWeek: state.scheduleDay });
     else openTaskModal();
   };
 
@@ -1090,6 +1217,8 @@ function bindEvents() {
     navigate('search');
   };
   $('#btn-goto-subjects').onclick = () => navigate('subjects');
+  $('#btn-add-slot-day').onclick = () => openSlotForm(null, { dayOfWeek: state.scheduleDay });
+  $('#btn-copy-day').onclick = () => openCopyDayModal();
 
   $('#lightbox-close').onclick = closeLightbox;
   $('#lightbox').addEventListener('click', (e) => {

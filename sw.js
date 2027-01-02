@@ -1,4 +1,4 @@
-const CACHE = 'tarang-rian-v2';
+const CACHE = 'tarang-rian-v3';
 const ASSETS = [
   './',
   './index.html',

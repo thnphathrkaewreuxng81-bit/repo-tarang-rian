@@ -76,3 +76,24 @@ button.stat {
 .slot.today-slot {
   border-color: var(--primary);
 }
+
+.presets-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.4rem;
+  margin: 0.4rem 0 0.6rem;
+}
+
+.copy-day-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.95rem;
+}
+
+.copy-day-row input {
+  width: 20px;
+  height: 20px;
+}

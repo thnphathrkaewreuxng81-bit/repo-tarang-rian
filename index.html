@@ -76,8 +76,15 @@
 
     <!-- Schedule -->
     <section class="page" id="page-schedule">
+      <div class="chip-scroll" id="schedule-day-tabs" style="margin-bottom:0.6rem"></div>
       <div class="card">
-        <p class="card-title">จันทร์ – ศุกร์</p>
+        <div class="row-between" style="margin-bottom:0.5rem;gap:0.4rem;flex-wrap:wrap">
+          <p class="card-title" id="schedule-day-title" style="margin:0">จันทร์</p>
+          <div class="row" style="gap:0.35rem">
+            <button type="button" class="btn btn-secondary" id="btn-copy-day" style="min-height:34px;padding:0.3rem 0.6rem;font-size:0.8rem">คัดลอกวัน</button>
+            <button type="button" class="btn btn-primary" id="btn-add-slot-day" style="min-height:34px;padding:0.3rem 0.6rem;font-size:0.8rem">+ เพิ่มคาบ</button>
+          </div>
+        </div>
         <div id="schedule-list"></div>
       </div>
     </section>
@@ -162,7 +169,7 @@
         <p style="margin:0;font-size:0.9rem">
           <strong>ตารางเรียน</strong><br />
           จัดการการบ้าน รายวิชา และตารางเรียนแบบออฟไลน์<br />
-          เวอร์ชัน 1.1 · ข้อมูลเก็บในเครื่องคุณเท่านั้น
+          เวอร์ชัน 1.2 · ข้อมูลเก็บในเครื่องคุณเท่านั้น
         </p>
       </div>
     </section>
