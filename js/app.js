@@ -1140,9 +1140,7 @@ async function importBackup(file) {
   if (!mode) return;
 
   const before = await db.exportData();
-  await db.importData(payload, { mode });
-  // Save pre-import snapshot AFTER import because replace mode clears the settings store
-  await db.setSetting('preImportSnapshot', before);
+  await db.importData(payload, { mode, preImportSnapshot: before });
   await loadAll();
   toast(mode === 'replace' ? 'กู้คืนแบบแทนที่แล้ว (กู้ย้อนได้)' : 'นำเข้าและรวมข้อมูลแล้ว');
 }
