@@ -517,12 +517,16 @@ export async function getStorageInfo() {
   if (!navigator.storage?.estimate) {
     return { supported: false, usage: null, quota: null, usageDetails: null };
   }
-  const estimate = await navigator.storage.estimate();
+  const [estimate, persisted] = await Promise.all([
+    navigator.storage.estimate(),
+    navigator.storage.persisted ? navigator.storage.persisted() : Promise.resolve(false)
+  ]);
   return {
     supported: true,
     usage: estimate.usage ?? null,
     quota: estimate.quota ?? null,
-    usageDetails: estimate.usageDetails ?? null
+    usageDetails: estimate.usageDetails ?? null,
+    persisted: !!persisted
   };
 }
 
